@@ -2,11 +2,7 @@
 <html lang="tr">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="theme-color" content="#1d231d">
-<link rel="manifest" href="manifest.webmanifest">
-<link rel="icon" href="icon.svg" type="image/svg+xml">
-<link rel="apple-touch-icon" href="icon-512.png">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">\n<meta name="theme-color" content="#141814">\n<link rel="manifest" href="./manifest.webmanifest">\n<link rel="icon" type="image/png" sizes="192x192" href="./icon-192.png">
 <title>Satranç Analiz</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Sora:wght@600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -362,15 +358,47 @@ function fmtEval(e){if(!e)return '–';if(e.mateW!=null)return (e.mateW>0?'+M':'
   if(e.mate===0)return '#';const v=e.cpW/100;return (v>0?'+':'')+v.toFixed(1);}
 function whitePct(e){if(!e)return 50;if(e.mateW!=null)return e.mateW>0?100:0;if(e.mate===0)return e.cpW>0?100:0;return winPct(e.cpW);}
 
+// Esnek PGN okuyucu: saat yorumları, varyantlar, $NAG, 0-0, figürin (♘) ve Türkçe harfler (A, F, K, V, Ş) desteklenir.
+let pgnError='';
+function parsePgn(text){
+  text=String(text).replace(/^﻿/,'').replace(/\r\n?/g,'\n').replace(/ /g,' ').trim();
+  if(!text)throw new Error('Kutu boş. Oyunun PGN metnini yapıştır.');
+  const headers={};let body='';let seenMoves=false;
+  for(const line of text.split('\n')){
+    const t=line.trim(),h=t.match(/^\[(\w+)\s+"(.*)"\]$/);
+    if(h){if(seenMoves)break;headers[h[1]]=h[2];continue;} // ikinci oyun başladıysa dur
+    if(t){body+=' '+t;if(/[a-hKQRBNOo0♔-♟AFVŞ]/.test(t))seenMoves=true;}
+  }
+  if(/960/.test(headers.Variant||''))throw new Error('Chess960 oyunları desteklenmiyor.');
+  body=body.replace(/\{[^}]*\}/g,' ').replace(/;[^\n]*/g,' ');
+  for(let k=0;k<20&&/\([^()]*\)/.test(body);k++)body=body.replace(/\([^()]*\)/g,' ');
+  body=body.replace(/\$\d+/g,' ').replace(/[♔♚]/g,'K').replace(/[♕♛]/g,'Q').replace(/[♖♜]/g,'R').replace(/[♗♝]/g,'B').replace(/[♘♞]/g,'N').replace(/[♙♟]/g,'')
+    .replace(/\b0-0-0\b/g,'O-O-O').replace(/\b0-0\b/g,'O-O').replace(/…/g,'...');
+  let toks=body.split(/\s+/).map(x=>x.replace(/^\d+\.+/,'').replace(/[!?]+$/,'').replace(/[+#]+$/,m=>m)).filter(x=>x&&!/^\d+\.*$/.test(x)&&!/^\.+$/.test(x)&&!/^(1-0|0-1|1\/2-1\/2|½-½|\*)$/.test(x));
+  const tr=toks.some(x=>/^(Ş|V|A|F)[a-h1-8x]/.test(x));
+  if(tr)toks=toks.map(x=>x.replace(/^(Ş|K|V|F|A)(?=[a-h1-8x])/,ch=>({'Ş':'K',K:'R',V:'Q',F:'B',A:'N'})[ch]));
+  let start;try{start=headers.FEN?new Chess(headers.FEN):new Chess();}catch(e){throw new Error('Başlangıç pozisyonu (FEN) okunamadı.');}
+  if(headers.FEN&&start.fen().split(' ')[0]!==headers.FEN.split(' ')[0])throw new Error('Başlangıç pozisyonu (FEN) geçersiz.');
+  const c=new Chess(start.fen()),hist=[];
+  for(const t of toks){
+    const n=c.turn()==='w'?`${Math.ceil((hist.length+1)/2)}.`:`${Math.ceil(hist.length/2)}…`;
+    const m=c.move(t,{sloppy:true});
+    if(!m){
+      if(!hist.length)throw new Error(`Hamle bulunamadı ya da ilk hamle (“${t}”) okunamadı. Metnin PGN olduğundan emin ol.`);
+      throw new Error(`${n} hamle “${t}” bu pozisyonda geçerli değil. Hamle metni eksik ya da hatalı kopyalanmış olabilir.`);
+    }
+    hist.push(m);
+  }
+  if(!hist.length)throw new Error('Metinde hiç hamle bulunamadı.');
+  return {headers,start:start.fen(),hist};
+}
 function loadPgn(text){
-  const c=new Chess();
-  if(!c.load_pgn(text.trim(),{sloppy:true}))return false;
-  const hist=c.history({verbose:true}),headers=c.header();
-  const r=headers.FEN?new Chess(headers.FEN):new Chess();
-  const fens=[r.fen()],moves=[];
-  for(const m of hist){r.move({from:m.from,to:m.to,promotion:m.promotion});fens.push(r.fen());
+  let P;try{P=parsePgn(text);}catch(e){pgnError=e.message;return false;}
+  pgnError='';
+  const r=new Chess(P.start),fens=[r.fen()],moves=[];
+  for(const m of P.hist){r.move({from:m.from,to:m.to,promotion:m.promotion});fens.push(r.fen());
     moves.push({san:m.san,from:m.from,to:m.to,uci:m.from+m.to+(m.promotion||''),color:m.color,piece:m.promotion||m.piece,captured:m.captured||null});}
-  game={fens,moves,headers,book:[]};evals=new Array(fens.length).fill(null);cur=0;VIEW=null;sel=null;varRoots={};computeBook();return true;
+  game={fens,moves,headers:P.headers,book:[]};evals=new Array(fens.length).fill(null);cur=0;VIEW=null;sel=null;varRoots={};computeBook();return true;
 }
 
 /* ---------- motor (paralel çalışan Stockfish havuzu) ---------- */
@@ -829,11 +857,16 @@ document.addEventListener('keydown',e=>{if(['TEXTAREA','SELECT','INPUT'].include
 $('bAnalyze').onclick=()=>{
   if($('bAnalyze').textContent==='Durdur'){stop();return;}
   runId++;
-  if(!loadPgn($('pgn').value)){$('err').textContent='PGN okunamadı. Oyunun hamle metnini eksiksiz yapıştırdığından emin ol.';return;}
+  if(!loadPgn($('pgn').value)){$('err').textContent='PGN okunamadı: '+pgnError;return;}
   $('progbar').style.width='0';renderAll();analyze();
 };
 $('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const rd=new FileReader();
-  rd.onload=()=>{$('pgn').value=String(rd.result);$('bAnalyze').textContent='Analiz et';$('bAnalyze').click();};rd.readAsText(f);};
+  rd.onload=()=>{const u=new Uint8Array(rd.result);let enc='utf-8';
+    if(u[0]===0xFF&&u[1]===0xFE)enc='utf-16le';else if(u[0]===0xFE&&u[1]===0xFF)enc='utf-16be';
+    let t;try{t=new TextDecoder(enc).decode(u);}catch(e){t='';}
+    if(enc==='utf-8'&&t.includes('\uFFFD')){try{t=new TextDecoder('windows-1254').decode(u);}catch(e){}}
+    $('pgn').value=t;$('bAnalyze').textContent='Analiz et';$('bAnalyze').click();e.target.value='';};
+  rd.readAsArrayBuffer(f);};
 $('detail').addEventListener('click',e=>{const b=e.target.closest('[data-act]');if(!b||!VIEW)return;
   if(b.dataset.act==='main')go(VIEW.base);else if(b.dataset.act==='del')deleteNode(VIEW);});
 {
@@ -861,17 +894,15 @@ $('detail').addEventListener('click',e=>{const b=e.target.closest('[data-act]');
     renderBoard();
   });
 }
-{let sx=null,sy=0;const bd=document.querySelector('.board');
-  bd.addEventListener('touchstart',e=>{sx=e.touches[0].clientX;sy=e.touches[0].clientY;},{passive:true});
-  bd.addEventListener('touchend',e=>{if(sx==null)return;const dx=e.changedTouches[0].clientX-sx,dy=e.changedTouches[0].clientY-sy;
-    if(Math.abs(dx)>40&&Math.abs(dx)>Math.abs(dy)*1.5)(dx<0?navNext:navPrev)();sx=null;},{passive:true});}
+/* Removed horizontal-swipe navigation: it intercepted touch drags used to move chess pieces. */
 const ro=new ResizeObserver(drawChart);ro.observe($('chart'));
 }
 </script>
-
 <script>
-if ("serviceWorker" in navigator) {
-  window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js").catch(err => console.warn("Service worker registration failed:", err)));
+if ('serviceWorker' in navigator && location.protocol.startsWith('http')) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  });
 }
 </script>
 </body>
